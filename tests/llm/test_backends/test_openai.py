@@ -62,6 +62,12 @@ def _structured_create_return(content: str, parsed: Any = None) -> SimpleNamespa
     )
 
 
+class StructuredResponse(BaseModel):
+    """Structured response model used by OpenAI backend timeout tests."""
+
+    answer: str
+
+
 @pytest.mark.asyncio
 async def test_openai_backend_uses_gpt5_params_and_extracts_reasoning() -> None:
     client = Mock()
@@ -502,6 +508,79 @@ async def test_openai_backend_converts_anthropic_style_tools() -> None:
         }
     ]
     assert call["tool_choice"] == "required"
+
+
+@pytest.mark.asyncio
+async def test_openai_backend_passes_timeout_to_completion_request() -> None:
+    """OpenAI completion requests receive per-request provider timeout."""
+    client = Mock()
+    client.chat.completions.create = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    finish_reason="stop",
+                    message=SimpleNamespace(content="ok", tool_calls=[]),
+                )
+            ],
+            usage=SimpleNamespace(
+                prompt_tokens=10,
+                completion_tokens=5,
+                prompt_tokens_details=None,
+            ),
+        )
+    )
+
+    backend = OpenAIBackend(client)
+    await backend.complete(
+        model="gpt-4.1",
+        messages=[{"role": "user", "content": "Hello"}],
+        max_tokens=100,
+        extra_params={"timeout": 12.5},
+    )
+
+    await_args = client.chat.completions.create.await_args
+    if await_args is None:
+        raise AssertionError("Expected OpenAI create call")
+    assert await_args.kwargs["timeout"] == 12.5
+
+
+@pytest.mark.asyncio
+async def test_openai_backend_passes_timeout_to_structured_parse_request() -> None:
+    """OpenAI structured parse requests receive per-request provider timeout."""
+    client = Mock()
+    client.chat.completions.parse = AsyncMock(
+        return_value=SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    finish_reason="stop",
+                    message=SimpleNamespace(
+                        parsed=StructuredResponse(answer="ok"),
+                        content='{"answer":"ok"}',
+                        tool_calls=[],
+                    ),
+                )
+            ],
+            usage=SimpleNamespace(
+                prompt_tokens=10,
+                completion_tokens=5,
+                prompt_tokens_details=None,
+            ),
+        )
+    )
+
+    backend = OpenAIBackend(client)
+    await backend.complete(
+        model="gpt-4.1",
+        messages=[{"role": "user", "content": "Hello"}],
+        max_tokens=100,
+        response_format=StructuredResponse,
+        extra_params={"timeout": "30"},
+    )
+
+    await_args = client.chat.completions.parse.await_args
+    if await_args is None:
+        raise AssertionError("Expected OpenAI parse call")
+    assert await_args.kwargs["timeout"] == 30.0
 
 
 @pytest.mark.parametrize(
